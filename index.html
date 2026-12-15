@@ -203,6 +203,19 @@
     font-weight:800;font-size:16px;border:2px solid var(--gold);
   }
   .avatar.sm{width:32px;height:32px;font-size:12px;border-width:1.5px}
+  .avatar.clicavel{cursor:pointer}
+  /* ---------- FICHA DO ATLETA ---------- */
+  .ficha-topo{display:flex;flex-direction:column;align-items:center;text-align:center;margin:4px 0 14px}
+  .ficha-foto{width:min(240px,66vw);height:min(240px,66vw);border-radius:22px;object-fit:cover;border:3px solid var(--gold);box-shadow:var(--shadow-card);background:linear-gradient(135deg,var(--navy-800),var(--navy-950));color:var(--gold-light);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:64px}
+  .ficha-nome{font-size:22px;font-weight:800;color:var(--navy-900);margin-top:12px;line-height:1.2}
+  .ficha-apelido{font-size:15px;font-weight:700;color:var(--gold);margin-top:2px}
+  .ficha-dados{background:var(--white);border-radius:var(--radius-md);box-shadow:var(--shadow-card);padding:4px 14px}
+  .ficha-linha{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 0;border-bottom:1px solid var(--sand-dark);font-size:14px}
+  .ficha-linha:last-child{border-bottom:0}
+  .ficha-linha span{color:var(--ink-soft)}
+  .ficha-linha b{color:var(--ink);text-align:right}
+  .ficha-linha.adm b{color:var(--gold)}
+  .ficha-row3{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .ath-info{flex:1;min-width:0}
   .ath-info .name{font-weight:700;font-size:14.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ath-meta{display:flex;align-items:center;gap:7px;margin-top:3px}
@@ -680,12 +693,22 @@
   </div>
 </div>
 
+<!-- FICHA DO ATLETA (abre ao tocar na foto) -->
+<div class="overlay" id="overlayFicha" onclick="if(event.target===this)fecharFicha()">
+  <div class="sheet" style="max-height:92vh">
+    <div class="sheet-head"><h3>Ficha do atleta</h3><button class="sheet-close" onclick="fecharFicha()">✕</button></div>
+    <div id="fichaBody"></div>
+  </div>
+</div>
+
 <!-- MODAL ATLETA -->
 <div class="overlay" id="overlayAtleta">
   <div class="sheet">
     <div class="sheet-head"><h3 id="modalAtletaTitulo">Novo atleta</h3><button class="sheet-close" onclick="fecharModalAtleta()">✕</button></div>
     <label class="field-label">Nome</label>
     <input id="inNome" placeholder="Nome do atleta">
+    <label class="field-label">Apelido</label>
+    <input id="inApelido" placeholder="Ex: FIFA">
     <label class="field-label">Gênero</label>
     <div class="chip-row" id="generoChips"></div>
     <label class="field-label">Vínculo</label>
@@ -694,6 +717,12 @@
     <div class="chip-row" id="posChips"></div>
     <label class="field-label">Nível</label>
     <div class="nivel-slider"><input type="range" id="nivelRange" min="0.5" max="10" step="0.5" value="6" oninput="nivelSel=+this.value;document.getElementById('nivelValor').textContent=fmtNivel(nivelSel)"><span class="nivel-valor" id="nivelValor">6</span></div>
+    <label class="field-label">Time</label>
+    <input id="inTime" placeholder="4ª Areia">
+    <div class="ficha-row3">
+      <div><label class="field-label">Nascimento</label><input type="date" id="inNascimento"></div>
+      <div><label class="field-label">Desde (ano)</label><input type="number" id="inDesde" inputmode="numeric" min="1950" max="2100" placeholder="2021"></div>
+    </div>
     <label class="field-label">Foto</label>
     <div class="foto-picker">
       <div class="foto-preview" id="fotoPreview">
@@ -907,6 +936,7 @@ function entrarComo(papel, dados){
   if(document.getElementById('tab-torneio').classList.contains('active')) renderTorneios();
   if(document.getElementById('tab-fotos').classList.contains('active')) renderFotos();
   if(document.getElementById('tab-caixa').classList.contains('active')) renderCaixa();
+  if(papel === 'admin') migrarFotosAtletas();
 }
 function precisaDeAcesso(){ return !authSession && !acessoViewer; }
 function abrirAcesso(voluntario){
@@ -1126,40 +1156,108 @@ function setSyncStatus(txt, cls){
   const el = document.getElementById('syncStatus');
   if(el){ el.textContent = txt; el.className = 'sync-status '+(cls||''); }
 }
+/* ---------------- TRAVA DE VERSÃO ----------------
+   versaoNuvem = updated_at da versão do banco que este aparelho tem.
+   Ao salvar, o banco só aceita se ainda estiver nessa mesma versão.
+   Se outro aparelho salvou antes, este aparelho NÃO grava por cima:
+   recarrega a versão mais nova e avisa. */
+let versaoNuvem = null;
+let salvandoAgora = false;
 async function buscarDaNuvem(){
-  const res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.1&select=data`, {
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.1&select=data,updated_at`, {
     headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
   });
   if(!res.ok) throw new Error('Falha ao buscar dados da nuvem');
   const rows = await res.json();
+  if(rows.length) versaoNuvem = rows[0].updated_at;
   if(!rows.length || !rows[0].data || Object.keys(rows[0].data).length===0) return null;
   return garantirCampos(rows[0].data);
 }
-async function enviarParaNuvem(){
+class ConflitoVersao extends Error {}
+async function enviarParaNuvem(opts){
+  const forcar = opts && opts.forcar;   // só a importação manual grava sem conferir a versão
   const headers = {
     apikey: SUPABASE_ANON_KEY,
     Authorization: `Bearer ${authSession? authSession.access_token : SUPABASE_ANON_KEY}`,
-    'Content-Type':'application/json', Prefer:'return=minimal'
+    'Content-Type':'application/json', Prefer:'return=representation'
   };
   const body = JSON.stringify({ data: state, updated_at: new Date().toISOString() });
-  let res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.1`, { method:'PATCH', headers, body });
-  if(res.status===401 && authSession){
-    const renovou = await renovarSessao();
-    if(renovou){
-      headers.Authorization = `Bearer ${authSession.access_token}`;
-      res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.1`, { method:'PATCH', headers, body });
-    }
+  if(!forcar && !versaoNuvem){
+    // app abriu sem internet e nunca viu a versão do banco: não grava às cegas
+    const antes = versaoNuvem;
+    await buscarVersao();
+    if(versaoNuvem !== antes) throw new ConflitoVersao('Versão do banco desconhecida');
   }
-  if(!res.ok) throw new Error('Falha ao salvar na nuvem');
+  let filtro = 'id=eq.1&select=updated_at';
+  if(!forcar && versaoNuvem) filtro += '&updated_at=eq.'+encodeURIComponent(versaoNuvem);
+  const url = `${SUPABASE_URL}/rest/v1/app_state?${filtro}`;
+  salvandoAgora = true;
+  try{
+    let res = await fetch(url, { method:'PATCH', headers, body });
+    if(res.status===401 && authSession){
+      const renovou = await renovarSessao();
+      if(renovou){
+        headers.Authorization = `Bearer ${authSession.access_token}`;
+        res = await fetch(url, { method:'PATCH', headers, body });
+      }
+    }
+    if(!res.ok) throw new Error('Falha ao salvar na nuvem');
+    const rows = await res.json();
+    if(!rows.length){
+      if(!authSession) throw new Error('Sem permissão para salvar');
+      throw new ConflitoVersao('Outro aparelho salvou uma versão mais nova');
+    }
+    versaoNuvem = rows[0].updated_at;
+  }finally{
+    salvandoAgora = false;
+  }
 }
+async function buscarVersao(){
+  const res = await fetch(`${SUPABASE_URL}/rest/v1/app_state?id=eq.1&select=updated_at`, {
+    headers: { apikey: SUPABASE_ANON_KEY, Authorization: `Bearer ${SUPABASE_ANON_KEY}` }
+  });
+  if(!res.ok) throw new Error('Falha ao buscar versão');
+  const rows = await res.json();
+  if(rows.length) versaoNuvem = rows[0].updated_at;
+}
+// outro aparelho salvou antes: não grava por cima, traz a versão do banco e avisa.
+// A versão deste aparelho fica guardada aqui, para recuperar se precisar.
+async function tratarConflito(){
+  try{ localStorage.setItem(STORAGE_KEY+'_conflito', JSON.stringify({salvoEm:new Date().toISOString(), data:state})); }catch(e){}
+  try{
+    const nuvem = await buscarDaNuvem();
+    if(nuvem){ state = nuvem; saveLocal(); }
+  }catch(e){}
+  renderTudo(); renderUltimoSorteio();
+  setSyncStatus('☁️ sincronizado', 'sync-ok');
+  alert('⚠️ Os dados foram alterados em outro aparelho.\n\nPara não apagar nada, trouxe a versão mais nova do banco. Confira e refaça sua última alteração, se ela não aparecer.');
+}
+// ao voltar para o app (celular desbloqueado, aba reaberta), busca a versão mais nova
+async function atualizarSeMudou(){
+  if(document.visibilityState!=='visible' || salvandoAgora || syncTimer) return;
+  const versaoAntes = versaoNuvem;
+  try{
+    const nuvem = await buscarDaNuvem();
+    if(nuvem && versaoNuvem !== versaoAntes && !salvandoAgora && !syncTimer){
+      state = nuvem; saveLocal();
+      renderTudo(); renderUltimoSorteio();
+      setSyncStatus('☁️ sincronizado', 'sync-ok');
+    }
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', atualizarSeMudou);
 function persist(){
   saveLocal();
   setSyncStatus('☁️ salvando...', 'sync-pending');
   clearTimeout(syncTimer);
   syncTimer = setTimeout(()=>{
+    syncTimer = null;
     enviarParaNuvem()
       .then(()=> setSyncStatus('☁️ sincronizado', 'sync-ok'))
-      .catch(()=> setSyncStatus('📴 sem conexão (salvo só neste aparelho)', 'sync-off'));
+      .catch(e=>{
+        if(e instanceof ConflitoVersao) tratarConflito();
+        else setSyncStatus('📴 sem conexão (salvo só neste aparelho)', 'sync-off');
+      });
   }, 500);
 }
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
@@ -1202,7 +1300,7 @@ async function importarDados(){
   saveLocal();
   setSyncStatus('☁️ salvando...', 'sync-pending');
   try{
-    await enviarParaNuvem();
+    await enviarParaNuvem({forcar:true});
     setSyncStatus('☁️ sincronizado', 'sync-ok');
     alert('Importado e sincronizado com sucesso!');
   }catch(e){
@@ -1308,6 +1406,10 @@ function abrirModalAtleta(){
   editandoId = null;
   document.getElementById('modalAtletaTitulo').textContent = 'Novo atleta';
   document.getElementById('inNome').value='';
+  document.getElementById('inApelido').value='';
+  document.getElementById('inTime').value='4ª Areia';
+  document.getElementById('inNascimento').value='';
+  document.getElementById('inDesde').value='';
   document.getElementById('inFoto').value='';
   document.getElementById('inFotoArquivo').value='';
   fotoAtual = '';
@@ -1322,6 +1424,10 @@ function abrirModalEditar(id){
   editandoId = id;
   document.getElementById('modalAtletaTitulo').textContent = 'Editar atleta';
   document.getElementById('inNome').value = a.nome;
+  document.getElementById('inApelido').value = a.apelido || '';
+  document.getElementById('inTime').value = a.time || '4ª Areia';
+  document.getElementById('inNascimento').value = a.nascimento || '';
+  document.getElementById('inDesde').value = a.desde || '';
   document.getElementById('inFotoArquivo').value = '';
   fotoAtual = a.foto || '';
   document.getElementById('inFoto').value = (fotoAtual && !fotoAtual.startsWith('data:'))? fotoAtual : '';
@@ -1330,16 +1436,59 @@ function abrirModalEditar(id){
   document.getElementById('overlayAtleta').classList.add('open');
 }
 function fecharModalAtleta(){ document.getElementById('overlayAtleta').classList.remove('open'); }
-function salvarAtleta(){
+/* ---------------- FOTOS DE ATLETA NO ARMAZENAMENTO ----------------
+   A foto do atleta vai para o armazenamento de fotos (pasta atletas/) e o banco
+   guarda só o link. Assim o banco fica leve e cada salvamento é rápido. */
+async function subirFotoAtleta(dataUrl){
+  if(!authSession) throw new Error('sem login');
+  const blob = await (await fetch(dataUrl)).blob();
+  const path = 'atletas/'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8)+'.jpg';
+  const enviar = ()=> fetch(`${SUPABASE_URL}/storage/v1/object/fotos/${path}`, {
+    method:'POST', headers:{ apikey:SUPABASE_ANON_KEY, Authorization:`Bearer ${authSession.access_token}`, 'Content-Type':'image/jpeg' }, body: blob });
+  let res = await enviar();
+  if((res.status===401 || res.status===400) && await renovarSessao()) res = await enviar();
+  if(!res.ok) throw new Error('upload');
+  return urlFoto(path);
+}
+// passa as fotos antigas (guardadas dentro do banco) para o armazenamento. Roda sozinho para o administrador.
+let migrandoFotos = false;
+async function migrarFotosAtletas(){
+  if(migrandoFotos || !authSession) return;
+  const pendentes = state.athletes.filter(a=> typeof a.foto==='string' && a.foto.startsWith('data:'));
+  if(!pendentes.length) return;
+  migrandoFotos = true;
+  let mudou = 0;
+  for(const a of pendentes){
+    try{
+      const url = await subirFotoAtleta(a.foto);
+      const atual = state.athletes.find(x=>x.id===a.id);
+      if(atual && atual.foto===a.foto){ atual.foto = url; mudou++; }
+    }catch(e){ break; }
+  }
+  migrandoFotos = false;
+  if(mudou) persist();
+}
+async function salvarAtleta(){
   if(!podeEditar()) return;
   const nome = document.getElementById('inNome').value.trim();
   if(!nome){ alert('Digite o nome do atleta'); return; }
-  const foto = fotoAtual || document.getElementById('inFoto').value.trim();
+  const apelido = document.getElementById('inApelido').value.trim();
+  const time = document.getElementById('inTime').value.trim();
+  const nascimento = document.getElementById('inNascimento').value;
+  const desde = document.getElementById('inDesde').value.trim();
+  let foto = fotoAtual || document.getElementById('inFoto').value.trim();
+  if(foto.startsWith('data:')){
+    const btn = document.querySelector('[onclick="salvarAtleta()"]');
+    if(btn){ btn.disabled = true; }
+    try{ foto = await subirFotoAtleta(foto); }
+    catch(e){ /* sem internet: guarda a foto no banco e a migração leva depois */ }
+    if(btn){ btn.disabled = false; }
+  }
   if(editandoId){
     const a = state.athletes.find(x=>x.id===editandoId);
-    if(a){ a.nome=nome; a.pos=posSel; a.nivel=nivelSel; a.foto=foto; a.genero=generoSel; a.tipo=tipoSel; }
+    if(a){ a.nome=nome; a.pos=posSel; a.nivel=nivelSel; a.foto=foto; a.genero=generoSel; a.tipo=tipoSel; a.apelido=apelido; a.time=time; a.nascimento=nascimento; a.desde=desde; }
   }else{
-    state.athletes.push({id:uid(), nome, pos:posSel, nivel:nivelSel, foto, genero:generoSel, tipo:tipoSel});
+    state.athletes.push({id:uid(), nome, pos:posSel, nivel:nivelSel, foto, genero:generoSel, tipo:tipoSel, apelido, time, nascimento, desde});
   }
   persist(); fecharModalAtleta(); renderTudo(); renderUltimoSorteio();
 }
@@ -1351,6 +1500,47 @@ function excluirAtleta(id){
   state.selected = state.selected.filter(x=>x!==id);
   persist(); renderTudo();
 }
+
+/* ---------------- FICHA DO ATLETA ----------------
+   Abre ao tocar na foto (ou no nome, para o usuário só visualização).
+   Foto maior para enxergar bem no celular. Nível aparece só para o administrador. */
+function idadeDe(iso){
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso||''); if(!m) return null;
+  const hoje = new Date(); let anos = hoje.getFullYear() - (+m[1]);
+  if(hoje.getMonth()+1 < +m[2] || (hoje.getMonth()+1 === +m[2] && hoje.getDate() < +m[3])) anos--;
+  return anos;
+}
+function abrirFicha(id){
+  const a = state.athletes.find(x=>x.id===id);
+  if(!a) return;
+  const pos = (POSICOES.find(p=>p.id===a.pos)||{}).nome || a.pos || '—';
+  const categoria = a.genero==='F' ? 'Feminino' : 'Masculino';
+  let nasc = '—';
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(a.nascimento||'');
+  if(m){ const idade = idadeDe(a.nascimento); nasc = `${m[3]}/${m[2]}/${m[1]}` + (idade!=null && idade>=0 ? ` (${idade} anos)` : ''); }
+  const linha = (rot, val, cls)=> `<div class="ficha-linha ${cls||''}"><span>${rot}</span><b>${val}</b></div>`;
+  const foto = a.foto
+    ? `<img class="ficha-foto" src="${esc(a.foto)}" alt="${esc(a.nome)}" onerror="this.style.display='none'">`
+    : `<div class="ficha-foto">${esc(a.nome.slice(0,2).toUpperCase())}</div>`;
+  document.getElementById('fichaBody').innerHTML = `
+    <div class="ficha-topo">
+      ${foto}
+      <div class="ficha-nome">${esc(a.nome)}</div>
+      ${a.apelido? `<div class="ficha-apelido">"${esc(a.apelido)}"</div>` : ''}
+    </div>
+    <div class="ficha-dados">
+      ${linha('Nome', esc(a.nome))}
+      ${linha('Apelido', a.apelido? esc(a.apelido) : '—')}
+      ${linha('Posição', esc(pos))}
+      ${linha('Time', esc(a.time || '4ª Areia'))}
+      ${linha('Categoria', categoria)}
+      ${linha('Nascimento', nasc)}
+      ${linha('Desde', a.desde? esc(a.desde) : '—')}
+      ${modoEdicao? linha('Nível (só ADM)', fmtNivel(a.nivel), 'adm') : ''}
+    </div>`;
+  document.getElementById('overlayFicha').classList.add('open');
+}
+function fecharFicha(){ document.getElementById('overlayFicha').classList.remove('open'); }
 
 /* -------- SELEÇÃO (modo escolha, estilo Tira Time) -------- */
 function toggleSelecionado(id){
@@ -1418,8 +1608,8 @@ function renderAtletas(){
     return `
     <div class="ath-card ${on?'selected':''}">
       ${ehViewer()? '' : `<div class="check-circle ${on?'on':''}" onclick="toggleSelecionado('${a.id}')">${on?'✓':''}</div>`}
-      ${a.foto? `<img class="avatar" src="${a.foto}" onerror="this.style.display='none'">` : `<div class="avatar">${a.nome.slice(0,2).toUpperCase()}</div>`}
-      <div class="ath-info" ${ehViewer()? '' : `onclick="toggleSelecionado('${a.id}')"`}>
+      ${a.foto? `<img class="avatar clicavel" src="${a.foto}" onclick="abrirFicha('${a.id}')" onerror="this.style.display='none'">` : `<div class="avatar clicavel" onclick="abrirFicha('${a.id}')">${a.nome.slice(0,2).toUpperCase()}</div>`}
+      <div class="ath-info" onclick="${ehViewer()? `abrirFicha('${a.id}')` : `toggleSelecionado('${a.id}')`}">
         <div class="name">${a.nome}</div>
         <div class="ath-meta">
           <span class="pos-chip">${a.pos}</span>
@@ -2825,6 +3015,7 @@ async function iniciarApp(){
   }
   renderTudo();
   renderUltimoSorteio();
+  if(authSession && versaoNuvem) migrarFotosAtletas();
 }
 atualizarBotaoEdicao();
 iniciarApp();
